@@ -418,6 +418,95 @@ impl Repo {
             .map(str::to_string)
     }
 
+    /// The commits from `rev` back that changed `path`, newest first, as `git log -- path`
+    /// lists them (empty when none did).
+    pub fn commits_touching(&self, rev: &str, path: &str) -> io::Result<Vec<String>> {
+        let output = run(self.git().args(["rev-list", "--end-of-options", rev, "--", path]))?;
+        Ok(String::from_utf8_lossy(&output)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// The newest commit from `rev` back that changed `path`.
+    pub fn last_commit_touching(&self, rev: &str, path: &str) -> Option<String> {
+        let output = run(self.git().args(["rev-list", "-1", "--end-of-options", rev, "--", path])).ok()?;
+        let sha = String::from_utf8_lossy(&output).trim().to_string();
+        is_object_id(&sha).then_some(sha)
+    }
+
+    /// A commit's parents, first parent first (none for a root commit or the edge of a
+    /// shallow clone).
+    pub fn parents(&self, sha: &str) -> io::Result<Vec<String>> {
+        let output = run(self.git().args(["rev-list", "--parents", "-1", "--end-of-options", sha]))?;
+        Ok(String::from_utf8_lossy(&output)
+            .split_whitespace()
+            .skip(1)
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// The path `path` had in `old` when the change from `old` to `new` renamed it there,
+    /// with git's own rename detection.
+    pub fn renamed_from(&self, old: &str, new: &str, path: &str) -> Option<String> {
+        let output = run(self.git().args([
+            "diff-tree",
+            "-r",
+            "-z",
+            "-M",
+            "--name-status",
+            "--no-commit-id",
+            "--end-of-options",
+            old,
+            new,
+        ]))
+        .ok()?;
+        // -z: each entry is its status, then its path (renames and copies: the old path
+        // and the new one), each ending in NUL.
+        let text = String::from_utf8_lossy(&output);
+        let mut fields = text.split('\0');
+        while let Some(status) = fields.next() {
+            if status.is_empty() {
+                continue;
+            }
+            let first = fields.next();
+            let second = if status.starts_with('R') || status.starts_with('C') {
+                fields.next()
+            } else {
+                None
+            };
+            if status.starts_with('R') && second == Some(path) {
+                return first.map(str::to_string);
+            }
+        }
+        None
+    }
+
+    /// The commits after `from` on the way to `to`: those that descend from `from`.
+    pub fn descendants(&self, from: &str, to: &str) -> io::Result<std::collections::HashSet<String>> {
+        let range = format!("{from}..{to}");
+        let output = run(self.git().args(["rev-list", "--ancestry-path", "--end-of-options", &range]))?;
+        Ok(String::from_utf8_lossy(&output)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// The commit a local branch points at.
+    pub fn branch(&self, name: &str) -> Option<String> {
+        let reference = format!("refs/heads/{name}^{{commit}}");
+        let output = run(self.git().args(["rev-parse", "--verify", "-q", "--end-of-options", &reference])).ok()?;
+        let sha = String::from_utf8_lossy(&output).trim().to_string();
+        is_object_id(&sha).then_some(sha)
+    }
+
+    /// The best common ancestor of two commits: where one branch started from the other.
+    pub fn merge_base(&self, one: &str, other: &str) -> Option<String> {
+        let output = run(self.git().args(["merge-base", "--end-of-options", one, other])).ok()?;
+        let sha = String::from_utf8_lossy(&output).trim().to_string();
+        is_object_id(&sha).then_some(sha)
+    }
+
     pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> bool {
         self.git()
             .args(["merge-base", "--is-ancestor", "--end-of-options", ancestor, descendant])

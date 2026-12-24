@@ -661,6 +661,228 @@ pub fn next_section(blobs: &Blobs, from: &Side, first: u32, last: u32, working: 
     ))
 }
 
+// ---- WHOLE FILE ---------------------------------------------------------------------
+
+/// The branch "Compare against" diffs the working file with.
+pub const COMPARE_BRANCH: &str = "staging";
+
+/// Where a diff from `old` to `new` opens: its first changed line, or — for a removal —
+/// the line above it, with the removed line as the focus (as `landing` does). None when
+/// no line differs.
+fn first_change(old: &[u8], new: &[u8]) -> Option<(u32, Focus)> {
+    let hunk = hunks_between(old, new).into_iter().next()?;
+    let last_row = line_count(new).saturating_sub(1) as u32;
+    if hunk.new_count == 0 {
+        return Some((
+            hunk.new_first().saturating_sub(1).min(last_row),
+            Focus::Left(hunk.old_first()),
+        ));
+    }
+    let line = hunk.new_first().min(last_row);
+    Some((line, Focus::Right(line)))
+}
+
+/// The working file's text: the unsaved buffer when there is one.
+fn working_text(repo: &Repo, path: &str, working: Option<&[u8]>) -> io::Result<Rc<[u8]>> {
+    match working {
+        Some(text) => Ok(Rc::from(text)),
+        None => Ok(Rc::from(repo.read_working(path)?)),
+    }
+}
+
+/// The diff of what commit `sha` changed in the file (`path` there), against its first
+/// parent and the file's path there, opened at the first change.
+fn file_change(blobs: &Blobs, sha: &str, path: &str) -> io::Result<Outcome> {
+    let repo = blobs.repo();
+    let (left, note) = match repo.parents(sha)?.first() {
+        None => (
+            Side::empty(path),
+            Some("the repository's first commit (or the edge of a shallow clone)".to_string()),
+        ),
+        Some(parent) if blobs.exists(parent, path) => (Side::commit(parent, path), None),
+        Some(parent) => match repo.renamed_from(parent, sha, path) {
+            Some(old) => (Side::commit(parent, &old), Some(format!("renamed from {old}"))),
+            None => (Side::empty(path), Some("the file was added here".to_string())),
+        },
+    };
+    let (line, focus, note) = match first_change(&text_of(blobs, &left), &blobs.get(sha, path)) {
+        Some((line, focus)) => (line, focus, note),
+        None => {
+            let unchanged = match note {
+                Some(note) => format!("{note}, with no changes to its lines"),
+                None => "no changes to the file's lines here".to_string(),
+            };
+            (0, Focus::Right(0), Some(unchanged))
+        }
+    };
+    Ok(Outcome::Open {
+        left,
+        right: Side::commit(sha, path),
+        line,
+        focus,
+        note,
+    })
+}
+
+/// The working file's uncommitted changes (`HEAD ↔ working`), if it has any.
+fn uncommitted_changes(blobs: &Blobs, head: &str, file: &str, working: Option<&[u8]>) -> io::Result<Option<Outcome>> {
+    let text = working_text(blobs.repo(), file, working)?;
+    Ok(first_change(&blobs.get(head, file), &text).map(|(line, focus)| Outcome::Open {
+        left: Side::commit(head, file),
+        right: Side::working(file),
+        line,
+        focus,
+        note: None,
+    }))
+}
+
+/// The working file's uncommitted changes, or the commit that last changed the file when
+/// there are none.
+fn newest_file_change(blobs: &Blobs, head: &str, file: &str, working: Option<&[u8]>) -> io::Result<Outcome> {
+    let repo = blobs.repo();
+    if !blobs.exists(head, file) {
+        return Ok(Outcome::Stay("This file isn't committed yet".into()));
+    }
+    if let Some(outcome) = uncommitted_changes(blobs, head, file, working)? {
+        return Ok(outcome);
+    }
+    let sha = repo
+        .last_commit_touching(head, file)
+        .ok_or_else(|| io::Error::other("no commit changed this file"))?;
+    file_change(blobs, &sha, file)
+}
+
+/// PREVIOUS for the whole file `file` (its current path), from the working file (`shown`:
+/// none) or from the diff `left ↔ right`: the newest change that isn't on screen yet. From
+/// the working file, or a diff of it against anything but HEAD, that's its uncommitted
+/// changes, then the commit that last changed it; from any other diff, the change that made
+/// its left side.
+pub fn previous_file(
+    blobs: &Blobs,
+    file: &str,
+    shown: Option<(&Side, &Side)>,
+    working: Option<&[u8]>,
+) -> io::Result<Outcome> {
+    let repo = blobs.repo();
+    let head = repo.head().ok_or_else(|| io::Error::other("can't read HEAD"))?;
+    let Some((left, right)) = shown.filter(|(left, right)| right.rev != WORKING || left.rev == head) else {
+        return newest_file_change(blobs, &head, file, working);
+    };
+    if !left.is_commit() {
+        return Ok(Outcome::Stay(format!(
+            "The file was added in {}; there's no earlier version",
+            side_label(repo, right)
+        )));
+    }
+    let sha = repo
+        .last_commit_touching(&left.rev, &left.path)
+        .ok_or_else(|| io::Error::other("no earlier change found for this file"))?;
+    file_change(blobs, &sha, &left.path)
+}
+
+/// The commits that changed the file (`file` at HEAD), newest first, each with the file's
+/// path there: back through renames until the segment that holds `stop`.
+fn file_history(blobs: &Blobs, head: &str, file: &str, stop: &str) -> io::Result<Vec<(String, String)>> {
+    let repo = blobs.repo();
+    let mut history: Vec<(String, String)> = Vec::new();
+    let (mut rev, mut path) = (head.to_string(), file.to_string());
+    // Each rename starts an older segment; a few dozen is plenty.
+    for _ in 0..64 {
+        let shas = repo.commits_touching(&rev, &path)?;
+        let reached = shas.iter().any(|sha| sha == stop);
+        history.extend(shas.iter().map(|sha| (sha.clone(), path.clone())));
+        let Some(oldest) = shas.last().filter(|_| !reached) else {
+            break;
+        };
+        // Where the oldest one got the file from: a rename continues the walk there.
+        let Some(parent) = repo.parents(oldest)?.into_iter().next() else {
+            break;
+        };
+        let Some(old) = repo.renamed_from(&parent, oldest, &path) else {
+            break;
+        };
+        (rev, path) = (parent, old);
+    }
+    Ok(history)
+}
+
+/// NEXT for the whole file `file` (its current path), from a diff whose right side is
+/// `right`: the oldest change after that commit, on the way to HEAD, then the uncommitted
+/// changes.
+pub fn next_file(blobs: &Blobs, file: &str, right: &Side, working: Option<&[u8]>) -> io::Result<Outcome> {
+    let repo = blobs.repo();
+    match right.rev.as_str() {
+        WORKING => {
+            return Ok(Outcome::Stay(
+                "This is the working file: there's nothing newer. Revs: Open Working File opens it".into(),
+            ));
+        }
+        EMPTY => return Ok(Outcome::Stay("The file doesn't exist on this side".into())),
+        _ => {}
+    }
+    let head = repo.head().ok_or_else(|| io::Error::other("can't read HEAD"))?;
+    if right.rev != head && !repo.is_ancestor(&right.rev, &head) {
+        return Ok(Outcome::Stay(
+            "This revision isn't in the current branch's history".into(),
+        ));
+    }
+    // The file's changes that came after this commit: the history from HEAD, newest first,
+    // limited to the commits that descend from it.
+    let later = repo.descendants(&right.rev, &head)?;
+    let next = file_history(blobs, &head, file, &right.rev)?
+        .into_iter()
+        .filter(|(sha, _)| later.contains(sha))
+        .last();
+    if let Some((sha, path)) = next {
+        return file_change(blobs, &sha, &path);
+    }
+    // No commit changed the file since: the working tree's changes, if any.
+    if blobs.get(&right.rev, &right.path) != blobs.get(&head, file) {
+        return Ok(Outcome::Stay(
+            "Couldn't find the next change to this file in the current branch's history".into(),
+        ));
+    }
+    Ok(uncommitted_changes(blobs, &head, file, working)?.unwrap_or_else(|| {
+        Outcome::Stay("No later changes: the file is the same in the working file".into())
+    }))
+}
+
+/// The working file against `branch` where the current branch started from it (their merge
+/// base), opened at the first change.
+pub fn against_branch(blobs: &Blobs, branch: &str, file: &str, working: Option<&[u8]>) -> io::Result<Outcome> {
+    let repo = blobs.repo();
+    let head = repo.head().ok_or_else(|| io::Error::other("can't read HEAD"))?;
+    let Some(tip) = repo.branch(branch) else {
+        return Ok(Outcome::Stay(format!("This repository has no {branch} branch")));
+    };
+    let Some(base) = repo.merge_base(&head, &tip) else {
+        return Ok(Outcome::Stay(format!(
+            "This branch has no history in common with {branch}"
+        )));
+    };
+    let (left, note) = if blobs.exists(&base, file) {
+        (Side::commit(&base, file), None)
+    } else {
+        match repo.renamed_from(&base, &head, file) {
+            Some(old) => (Side::commit(&base, &old), Some(format!("renamed from {old}"))),
+            None => (Side::empty(file), Some("the file is new on this branch".to_string())),
+        }
+    };
+    let text = working_text(repo, file, working)?;
+    match first_change(&text_of(blobs, &left), &text) {
+        Some((line, focus)) => Ok(Outcome::Open {
+            left,
+            right: Side::working(file),
+            line,
+            focus,
+            note,
+        }),
+        None => Ok(Outcome::Stay(format!(
+            "No changes against {branch}: the file is the same as where this branch started from it"
+        ))),
+    }
+}
+
 // ---- OPEN FILE ----------------------------------------------------------------------
 
 /// The working file's line for line `line` of `side` (with the side's text), and a

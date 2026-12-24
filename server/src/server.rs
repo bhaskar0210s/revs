@@ -29,12 +29,16 @@ use std::time::{Duration, Instant, SystemTime};
 
 // Zed lists a server's commands sorted by name. Zero-width spaces after "Revs:" (none
 // for the first, one more for each after it) keep the names as they read and put them in
-// this order: Previous, Toggle Line Blame, Next, Open Working File, Open Commit.
-pub const PREVIOUS: &str = "Revs: Previous Revision";
-pub const TOGGLE_BLAME: &str = "Revs:\u{200B} Toggle Line Blame";
-pub const NEXT: &str = "Revs:\u{200B}\u{200B} Next Revision";
-pub const OPEN_FILE: &str = "Revs:\u{200B}\u{200B}\u{200B} Open Working File";
-const OPEN_COMMIT_PREFIX: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B} Open Commit on ";
+// this order: Previous at Line, Previous, Compare, Toggle Line Blame, Next at Line, Next,
+// Open Working File, Open Commit.
+pub const PREVIOUS: &str = "Revs: Previous Revision at Line";
+pub const PREVIOUS_FILE: &str = "Revs:\u{200B} Previous Revision";
+pub const COMPARE: &str = "Revs:\u{200B}\u{200B} Compare against staging";
+pub const TOGGLE_BLAME: &str = "Revs:\u{200B}\u{200B}\u{200B} Toggle Line Blame";
+pub const NEXT: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B} Next Revision at Line";
+pub const NEXT_FILE: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B}\u{200B} Next Revision";
+pub const OPEN_FILE: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}\u{200B} Open Working File";
+const OPEN_COMMIT_PREFIX: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}\u{200B} Open Commit on ";
 
 /// Files above this many lines get a single-line blame first so the annotation shows up
 /// before the full blame finishes.
@@ -618,6 +622,8 @@ pub struct Job {
     elsewhere: Option<PathBuf>,
     /// Where the step started, for the card: "parser.rs line 214".
     source: String,
+    /// The branch a "Compare against" diff is with, for the card's heading.
+    compare: Option<&'static str>,
     events: mpsc::Sender<Event>,
 }
 
@@ -715,14 +721,28 @@ impl Job {
     /// "**8a7b6c5** Fix typo (#12)  ↵ You · Jan 5, 2026 (9 months ago) · from
     /// parser.rs line 214 · GitHub"
     fn card(&self, left: &Side, right: &Side, note: Option<&str>) -> String {
-        let mut out = match right.rev.as_str() {
-            view::WORKING => "**Uncommitted changes**".to_string(),
-            view::EMPTY => format!(
+        let mut out = match (right.rev.as_str(), self.compare) {
+            // "**Changes against staging** · since b4e9c5c, where this branch started from it"
+            (view::WORKING, Some(branch)) => {
+                let mut out = format!("**Changes against {branch}**");
+                if left.is_commit() {
+                    out.push_str(&format!(
+                        " · since {}, where this branch started from it",
+                        format::short_sha(&left.rev)
+                    ));
+                }
+                if let Some(note) = note {
+                    out.push_str(&format!(" · {}", format::escape_markdown(note)));
+                }
+                out
+            }
+            (view::WORKING, None) => "**Uncommitted changes**".to_string(),
+            (view::EMPTY, _) => format!(
                 "**{}** · {}",
                 format::short_sha(&left.rev),
                 format::escape_markdown(note.unwrap_or("the file is gone after this"))
             ),
-            sha => {
+            (sha, _) => {
                 let who = if self.repo.is_you(&right.author, &right.mail) {
                     "You".to_string()
                 } else {
@@ -1498,7 +1518,16 @@ impl Server {
             // Revs where it is), never for on-format or on-save kinds.
             "codeActionProvider": { "codeActionKinds": [] },
             "executeCommandProvider": {
-                "commands": [PREVIOUS, TOGGLE_BLAME, NEXT, OPEN_FILE, self.open_commit.as_str()],
+                "commands": [
+                    PREVIOUS,
+                    PREVIOUS_FILE,
+                    COMPARE,
+                    TOGGLE_BLAME,
+                    NEXT,
+                    NEXT_FILE,
+                    OPEN_FILE,
+                    self.open_commit.as_str(),
+                ],
             },
         });
         if self.settings.fast_cursor {
@@ -2275,11 +2304,22 @@ impl Server {
             .filter(|uri| uri.starts_with("file://") && self.docs.contains_key(*uri))
             .map(str::to_string);
         let uri = explicit.clone().or_else(|| self.active.clone());
+        let whole_file = matches!(command.as_str(), PREVIOUS_FILE | NEXT_FILE | COMPARE);
         let Some(uri) = uri.filter(|uri| self.docs.contains_key(uri)) else {
-            self.say("Click the line first, then run the command");
+            self.say(if whole_file {
+                "Click in the file first, then run the command"
+            } else {
+                "Click the line first, then run the command"
+            });
             return;
         };
         self.refresh_view(&uri, None);
+        match command.as_str() {
+            PREVIOUS_FILE => return self.navigate_file(&uri, false, reply),
+            NEXT_FILE => return self.navigate_file(&uri, true, reply),
+            COMPARE => return self.compare(&uri, reply),
+            _ => {}
+        }
         let cursor = match arguments.get(1).and_then(Value::as_u64).filter(|_| explicit.is_some()) {
             Some(line) => Some(Cursor {
                 placed: true,
@@ -2346,6 +2386,7 @@ impl Server {
             working,
             elsewhere,
             source,
+            compare: None,
             events: self.events.clone(),
         })
     }
@@ -2430,6 +2471,60 @@ impl Server {
             }
             Kind::Plain => self.say("Revs works on files in a git repository"),
         }
+    }
+
+    /// Previous Revision / Next Revision for the whole file: the change before or after the
+    /// one on screen, opened at its first changed line.
+    fn navigate_file(&mut self, uri: &str, forward: bool, reply: Reply) {
+        let Some(doc) = self.docs.get(uri) else {
+            return;
+        };
+        let (shown, path) = match &doc.kind {
+            Kind::Working(_) if forward => {
+                self.say("This is the working file: there's nothing newer");
+                return;
+            }
+            Kind::Working(working) => (None, working.rel.clone()),
+            Kind::View(pair) => (Some((pair.left.clone(), pair.right.clone())), pair.right.path.clone()),
+            Kind::Plain => {
+                self.say("Revs works on files in a git repository");
+                return;
+            }
+        };
+        let Some(mut job) = self.job_for(uri, format!("from {}", file_name(&path))) else {
+            self.say("Revs works on files in a git repository");
+            return;
+        };
+        let card = self.settings.step_card;
+        self.commands.spawn(move || {
+            job.fetch_working();
+            let blobs = Blobs::new(&job.repo);
+            let working = job.working.as_deref();
+            let outcome = match &shown {
+                Some((_, right)) if forward => history::next_file(&blobs, &job.file, right, working),
+                Some((left, right)) => history::previous_file(&blobs, &job.file, Some((left, right)), working),
+                None => history::previous_file(&blobs, &job.file, None, working),
+            };
+            job.finish(&blobs, outcome, None, card, reply);
+        });
+    }
+
+    /// Compare against staging: the working file against where the current branch started
+    /// from staging.
+    fn compare(&mut self, uri: &str, reply: Reply) {
+        let Some(mut job) = self.job_for(uri, String::new()) else {
+            self.say("Revs works on files in a git repository");
+            return;
+        };
+        job.compare = Some(history::COMPARE_BRANCH);
+        let card = self.settings.step_card;
+        self.commands.spawn(move || {
+            job.fetch_working();
+            let blobs = Blobs::new(&job.repo);
+            let outcome =
+                history::against_branch(&blobs, history::COMPARE_BRANCH, &job.file, job.working.as_deref());
+            job.finish(&blobs, outcome, None, card, reply);
+        });
     }
 
     fn open_working_file(&mut self, uri: &str, cursor: Cursor, reply: Reply) {
@@ -2757,22 +2852,35 @@ mod tests {
     #[test]
     fn commands_sort_in_menu_order() {
         let open_commit = format!("{OPEN_COMMIT_PREFIX}GitHub");
-        let order = [PREVIOUS, TOGGLE_BLAME, NEXT, OPEN_FILE, open_commit.as_str()];
+        let order = [
+            PREVIOUS,
+            PREVIOUS_FILE,
+            COMPARE,
+            TOGGLE_BLAME,
+            NEXT,
+            NEXT_FILE,
+            OPEN_FILE,
+            open_commit.as_str(),
+        ];
         let mut sorted = order;
         sorted.sort();
         assert_eq!(sorted, order);
-        // They read as before.
+        // They read as written.
         let shown: Vec<String> = order.iter().map(|name| name.replace('\u{200B}', "")).collect();
         assert_eq!(
             shown,
             [
+                "Revs: Previous Revision at Line",
                 "Revs: Previous Revision",
+                "Revs: Compare against staging",
                 "Revs: Toggle Line Blame",
+                "Revs: Next Revision at Line",
                 "Revs: Next Revision",
                 "Revs: Open Working File",
                 "Revs: Open Commit on GitHub",
             ]
         );
+        assert!(COMPARE.ends_with(history::COMPARE_BRANCH));
     }
 
     #[test]

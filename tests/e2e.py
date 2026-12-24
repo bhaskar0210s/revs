@@ -34,11 +34,14 @@ CLI_LOG = os.path.join(WORK, "zed-cli.log")
 FAKE_CLI = os.path.join(WORK, "fake-zed-cli")
 
 # Zero-width spaces after "Revs:" make Zed's sorted list show them in this order.
-PREVIOUS = "Revs: Previous Revision"
-TOGGLE = "Revs:\u200b Toggle Line Blame"
-NEXT = "Revs:\u200b\u200b Next Revision"
-OPEN_FILE = "Revs:\u200b\u200b\u200b Open Working File"
-OPEN_COMMIT = "Revs:\u200b\u200b\u200b\u200b Open Commit on GitHub"
+PREVIOUS = "Revs: Previous Revision at Line"
+PREVIOUS_FILE = "Revs:\u200b Previous Revision"
+COMPARE = "Revs:\u200b\u200b Compare against staging"
+TOGGLE = "Revs:\u200b\u200b\u200b Toggle Line Blame"
+NEXT = "Revs:\u200b\u200b\u200b\u200b Next Revision at Line"
+NEXT_FILE = "Revs:\u200b\u200b\u200b\u200b\u200b Next Revision"
+OPEN_FILE = "Revs:\u200b\u200b\u200b\u200b\u200b\u200b Open Working File"
+OPEN_COMMIT = "Revs:\u200b\u200b\u200b\u200b\u200b\u200b\u200b Open Commit on GitHub"
 
 failures = []
 
@@ -303,7 +306,8 @@ def main():
     result = client.request("initialize", {"processId": os.getpid(), "rootUri": uri(REPO), "capabilities": {}})
     caps = result["capabilities"]
     commands = caps["executeCommandProvider"]["commands"]
-    check(commands == [PREVIOUS, TOGGLE, NEXT, OPEN_FILE, OPEN_COMMIT], f"readable command names: {commands}")
+    check(commands == [PREVIOUS, PREVIOUS_FILE, COMPARE, TOGGLE, NEXT, NEXT_FILE, OPEN_FILE, OPEN_COMMIT],
+          f"readable command names: {commands}")
     check(sorted(commands) == commands, "Zed's sorted list shows them in menu order")
     check("codeLensProvider" not in caps, "no code lenses")
     check("linkedEditingRangeProvider" not in caps, "linked editing left to other servers")
@@ -322,7 +326,7 @@ def main():
     client.pump(0.2)
     check(len(client.refreshes) == refreshes, "repeated configuration notices cause no refreshes")
 
-    print("Previous Revision in the working file (no arguments, last cursor)")
+    print("Previous Revision at Line in the working file (no arguments, last cursor)")
     call, messages = run(client, PREVIOUS)
     check(call is not None, f"diff opened {messages}")
     if call:
@@ -751,6 +755,105 @@ def main():
     reused = diff_of(cli_calls()[-1])[1]
     check(working_snapshots() == before and reused != working_view and "eight" in text_of(reused), "an unused older working snapshot is reused")
     git("checkout", "--", "src/app.txt")
+
+    print("whole file: Previous Revision walks back through the file's commits")
+    files = Client()
+    files.request("initialize", {"processId": os.getpid(), "rootUri": uri(REPO), "capabilities": {}})
+    files.notify("initialized", {})
+    _, messages = run(files, PREVIOUS_FILE)
+    check(messages and messages[-1] == "Click in the file first, then run the command", f"needs a file, not a line: {messages}")
+    open_doc(files, app)
+    cursor(files, app_uri, 0)
+    view45 = right_file("app.txt", short[5])
+    view23 = right_file("app.txt", short[3])
+    view01 = right_file("old_name.txt", short[1])
+    back = [  # left, right, row of the first change, words in the card
+        (left_file("app.txt", short[7]), view78, 3, [f"**{short[8]}** Drop five", "from app.txt"]),
+        (left_file("app.txt", short[6]), view67, 2, [f"**{short[7]}** Drop three and inserted"]),
+        (left_file("app.txt", short[4]), view45, 1, [f"**{short[5]}** Shout one"]),
+        (left_file("app.txt", short[3]), view34, 4, [f"**{short[4]}** Insert line and add six"]),
+        (left_file("old_name.txt", short[2]), view23, 1, ["renamed from src/old", "with no changes to its lines"]),
+        (left_file("old_name.txt", short[1]), view12, 2, [f"**{short[2]}** Shout two"]),
+        (left_file("old_name.txt", "∅"), view01, 1, ["the repository's first commit"]),
+    ]
+    for step, (left, right, row, words) in enumerate(back, 1):
+        call, messages = run(files, PREVIOUS_FILE)
+        check(call is not None, f"step {step}: a diff opens {messages}")
+        if not call:
+            break
+        shown = diff_of(call)[:3]
+        check(shown == (left, right, row), f"step {step}: {os.path.basename(left)} ↔ {os.path.basename(right)} at row {row}: {shown}")
+        card = messages[-1] if messages else ""
+        check(all(word in card for word in words), f"step {step} card: {card!r}")
+        land(files, call)
+    _, messages = run(files, PREVIOUS_FILE)
+    check(messages and "there's no earlier version" in messages[-1], f"the first version ends it: {messages}")
+
+    print("whole file: Next Revision walks forward again")
+    for step, (right, row) in enumerate([(view12, 2), (view23, 1), (view34, 4), (view45, 1), (view67, 2), (view78, 3)], 1):
+        call, messages = run(files, NEXT_FILE)
+        shown = diff_of(call)[1:3] if call else None
+        check(shown == (right, row), f"next {step}: {os.path.basename(right)} at row {row}: {shown} {messages}")
+        if not call:
+            break
+        land(files, call)
+    _, messages = run(files, NEXT_FILE)
+    check(messages and "No later changes" in messages[-1], f"the newest commit, nothing unsaved: {messages}")
+
+    print("whole file: unsaved changes come first")
+    cursor(files, app_uri, 1, character=1)  # the user clicks into TWO and types
+    files.notify("textDocument/didChange", {
+        "textDocument": {"uri": app_uri, "version": 2},
+        "contentChanges": [{"range": {"start": {"line": 1, "character": 1}, "end": {"line": 1, "character": 3}}, "text": "wo"}],
+    })
+    cursor(files, app_uri, 1, character=3)
+    call, messages = run(files, PREVIOUS_FILE)
+    unsaved = diff_of(call)[1] if call else ""
+    check(call is not None and diff_of(call)[0] == left_file("app.txt", short[8]) and diff_of(call)[2] == 2
+          and os.path.basename(unsaved).startswith("Working"), f"HEAD ↔ the unsaved text: {call and diff_of(call)}")
+    check(unsaved and "Two" in text_of(unsaved), "the working side has the unsaved text")
+    check(messages and "**Uncommitted changes**" in messages[-1], f"card: {messages}")
+    if call:
+        land(files, call)
+    call, _ = run(files, PREVIOUS_FILE)
+    check(call is not None and diff_of(call)[1:3] == (view78, 3), f"then the last commit: {call and diff_of(call)}")
+    if call:
+        land(files, call)
+    call, _ = run(files, NEXT_FILE)
+    check(call is not None and diff_of(call)[1] == unsaved, f"next from the last commit: the unsaved changes ({call and diff_of(call)})")
+    if call:
+        land(files, call)
+    _, messages = run(files, NEXT_FILE)
+    check(messages and "nothing newer" in messages[-1], f"next from them: {messages}")
+
+    print("Compare against staging")
+    cursor(files, app_uri, 0)
+    _, messages = run(files, COMPARE)
+    check(messages and messages[-1] == "This repository has no staging branch", f"no staging branch: {messages}")
+    git("branch", "staging", c[5])  # this branch started from staging at c5
+    call, messages = run(files, COMPARE)
+    against = diff_of(call) if call else None
+    check(against is not None and against[0] == left_file("app.txt", short[5]) and against[2] == 2
+          and os.path.basename(against[1]).startswith("Working") and "Two" in text_of(against[1]),
+          f"where the branch started ↔ the unsaved text, at the first change: {against}")
+    card = messages[-1] if messages else ""
+    check(f"**Changes against staging** · since {short[5]}, where this branch started from it" in card, f"card: {card!r}")
+    if call:
+        land(files, call)
+    call, _ = run(files, PREVIOUS_FILE)
+    check(call is not None and diff_of(call)[0] == left_file("app.txt", short[8]), f"previous from there: the unsaved changes ({call and diff_of(call)})")
+    open_doc(files, crlf)
+    cursor(files, uri(crlf), 0)
+    call, messages = run(files, COMPARE)
+    check(call is not None and diff_of(call)[0] == left_file("crlf.txt", "∅"), f"a file added since: an empty left side ({call and diff_of(call)})")
+    check(messages and "the file is new on this branch" in messages[-1], f"card: {messages}")
+    git("branch", "-f", "staging", c[8])
+    call, messages = run(files, COMPARE)
+    check(call is None and messages and messages[-1].startswith("No changes against staging"), f"unchanged since: {messages}")
+    git("branch", "-D", "staging")
+    files.request("shutdown", None)
+    files.notify("exit", None)
+    files.process.wait(timeout=5)
 
     print("shutdown")
     rss = subprocess.run(["ps", "-o", "rss=", "-p", str(client.process.pid)], capture_output=True, text=True).stdout.strip()

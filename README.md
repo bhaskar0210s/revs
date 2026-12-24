@@ -3,15 +3,20 @@
 Line history for [Zed](https://zed.dev), like GitLens's "Open Changes with Previous Revision".
 From the line you're on, open the commit that last changed it, or the next one, in Zed's
 side-by-side diff, scrolled to that line. It works from both sides of the diff, so you can keep
-walking one line's history backwards and forwards. Optional git blame for the cursor line.
+walking one line's history backwards and forwards. The whole file's history works the same way,
+and one command compares the file with where your branch started from `staging`. Optional git
+blame for the cursor line.
 
-A 0.77 MB native language server that uses about 1.6 MB of memory. Free and open source.
+A 0.78 MB native language server that uses about 1.6 MB of memory. Free and open source.
 
 | Command | What it does |
 | --- | --- |
-| **Revs: Previous Revision** | The commit that last changed the line, against its parent. If the open diff already shows that line's change, it goes one change further back. On a removed line (left side), it opens the commit that wrote it. With several lines selected, the newest change among them. |
+| **Revs: Previous Revision at Line** | The commit that last changed the line, against its parent. If the open diff already shows that line's change, it goes one change further back. On a removed line (left side), it opens the commit that wrote it. With several lines selected, the newest change among them. |
+| **Revs: Previous Revision** | The whole file: your uncommitted changes first, then the commit that last changed the file, against its parent. From a diff, the change before the one it shows, following renames. It opens at the first change. |
+| **Revs: Compare against staging** | The file against where your branch started from the local `staging` branch (their merge base), as a pull request shows it, with your uncommitted changes. It opens at the first change. |
 | **Revs: Toggle Line Blame** | Shows or hides blame for the cursor line (`You, last month • Fix typo (#12)`). It is off by default, and the choice is remembered. |
-| **Revs: Next Revision** | The next commit that changed or removed the line. At the end it shows your uncommitted changes. |
+| **Revs: Next Revision at Line** | The next commit that changed or removed the line. At the end it shows your uncommitted changes. |
+| **Revs: Next Revision** | The whole file: the next commit that changed it, on the way to your current commit. At the end it shows your uncommitted changes. |
 | **Revs: Open Working File** | From a diff, opens the working file (editable) at the same line, followed through later commits. |
 | **Revs: Open Commit on GitHub** | Opens the commit on GitHub (or GitLab or Bitbucket, named after your remote). |
 
@@ -52,15 +57,18 @@ If you list `language_servers` for a language yourself without `"..."` (all the 
 ## Using it
 
 Click a line, press Cmd-Shift-P, type `revs` and press Enter. The commands are listed in the
-order above, so Enter again runs Previous Revision; `n` then Enter runs Next Revision. Zed puts
-the last palette command first, so afterwards Cmd-Shift-P then Enter brings the list back.
+order above, so Enter again runs Previous Revision at Line. A letter or two then Enter runs the
+others: `p` Previous Revision, `n` Next Revision, `pl` and `nl` the line versions, `c` Compare
+against staging. Zed puts the last palette command first, so afterwards Cmd-Shift-P then Enter
+brings the list back.
 
 Zed extensions can't add rows to the command palette. Zed does list language-server commands
 in its *LSP command selector*, so Revs's commands live there, and the alias opens it when you
 type `revs`. Without the alias, type `lsp command` instead. The selector shows "Executing
 command…" until the diff is open.
 
-Commands act on the line where the cursor last moved. Zed tells language servers the cursor
+Commands act on the line where the cursor last moved; Previous Revision, Next Revision and Compare
+against staging only need the file. Zed tells language servers the cursor
 position about 250 ms after it settles, and doesn't report switching tabs, so click the line
 first. The card says which file and line a step used. Zed connects no language server to a
 file with a line longer than 20,000 characters (`global_lsp_settings.max_buffer_line_length`),
@@ -151,7 +159,7 @@ they work on this Mac, for up to a day.
 Git runs in short-lived processes, using the real git binary rather than the `/usr/bin/git`
 shim. On a 13,000-line file with a few hundred commits of history, a step usually takes 0.05–0.3 s before
 Zed starts drawing the diff (up to about 0.5 s when `git blame` has to go far back). The server
-is a 0.77 MB binary, and its memory footprint (Activity Monitor's "Memory") stays around 1.6 MB,
+is a 0.78 MB binary, and its memory footprint (Activity Monitor's "Memory") stays around 1.6 MB,
 measured with `footprint` during a soak test of thousands of cursor moves, edits and steps.
 
 ## Build from source
