@@ -148,6 +148,33 @@ def main():
         print(f"  slow: {seconds * 1000:.0f} ms {command} {e2e.urllib.parse.unquote(name)} {line + 1}:{character}")
     print(f"RSS after commands: {rss_kb(client.process.pid) / 1024:.1f} MB")
 
+    # The whole file: back through its history, forward again, and against staging.
+    step_times.clear()
+    slowest.clear()
+    seen = set()
+
+    def land(diff):
+        _, right, row, column = diff
+        right_uri = e2e.uri(right)
+        if right_uri not in seen:
+            seen.add(right_uri)
+            client.notify("textDocument/didOpen", {"textDocument": {"uri": right_uri, "languageId": "plaintext", "version": 1, "text": open(right).read()}})
+        return right_uri, row - 1, column - 1
+
+    at = (file_uri, random.randrange(lines), 0)
+    for command in [e2e.PREVIOUS_FILE] * 40 + [e2e.NEXT_FILE] * 45 + [e2e.COMPARE] * 5:
+        diff = step(command, *at)
+        if diff:
+            at = land(diff)
+    for right_uri in seen:
+        client.notify("textDocument/didClose", {"textDocument": {"uri": right_uri}})
+    client.pump(0.5)
+    step_times.sort()
+    print(f"{len(step_times)} whole-file steps: median {step_times[len(step_times) // 2] * 1000:.0f} ms, max {step_times[-1] * 1000:.0f} ms")
+    for seconds, command, name, line, character in sorted(slowest, reverse=True)[:3]:
+        print(f"  slow: {seconds * 1000:.0f} ms {command} {e2e.urllib.parse.unquote(name)} {line + 1}:{character}")
+    print(f"RSS after whole-file commands: {rss_kb(client.process.pid) / 1024:.1f} MB")
+
     for _ in range(20):
         client.notify("textDocument/didClose", {"textDocument": {"uri": file_uri}})
         version += 1

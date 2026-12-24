@@ -418,13 +418,23 @@ impl Repo {
             .map(str::to_string)
     }
 
-    /// The commits from `rev` back that changed `path`, newest first, as `git log -- path`
-    /// lists them (empty when none did).
-    pub fn commits_touching(&self, rev: &str, path: &str) -> io::Result<Vec<String>> {
-        let output = run(self.git().args(["rev-list", "--end-of-options", rev, "--", path]))?;
+    /// The commits from `rev` back to `floor` that changed `path`, newest first, as
+    /// `git log -- path` lists them (empty when none did), each with its parents among
+    /// them: the nearest listed commit behind each real parent, first parent first. The
+    /// walk leaves out what `floor`'s parents reach, so it costs what lies between the two
+    /// commits, not the whole history; a parent beyond the floor is named but not listed.
+    pub fn changes_since(&self, rev: &str, floor: &str, path: &str) -> io::Result<Vec<(String, Vec<String>)>> {
+        let below = format!("^{floor}^@");
+        let output = run(self
+            .git()
+            .args(["rev-list", "--parents", "--end-of-options", rev, &below, "--", path]))?;
         Ok(String::from_utf8_lossy(&output)
-            .split_whitespace()
-            .map(str::to_string)
+            .lines()
+            .filter_map(|line| {
+                let mut ids = line.split_whitespace().map(str::to_string);
+                let sha = ids.next()?;
+                Some((sha, ids.collect()))
+            })
             .collect())
     }
 

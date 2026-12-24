@@ -16,7 +16,7 @@ A 0.78 MB native language server that uses about 1.6 MB of memory. Free and open
 | **Revs: Compare against staging** | The file against where your branch started from the local `staging` branch (their merge base), as a pull request shows it, with your uncommitted changes. It opens at the first change. |
 | **Revs: Toggle Line Blame** | Shows or hides blame for the cursor line (`You, last month • Fix typo (#12)`). It is off by default, and the choice is remembered. |
 | **Revs: Next Revision at Line** | The next commit that changed or removed the line. At the end it shows your uncommitted changes. |
-| **Revs: Next Revision** | The whole file: the next commit that changed it, on the way to your current commit. At the end it shows your uncommitted changes. |
+| **Revs: Next Revision** | The whole file: the next change on the way to your current commit, the one Previous Revision came from. At the end it shows your uncommitted changes. |
 | **Revs: Open Working File** | From a diff, opens the working file (editable) at the same line, followed through later commits. |
 | **Revs: Open Commit on GitHub** | Opens the commit on GitHub (or GitLab or Bitbucket, named after your remote). |
 
@@ -82,6 +82,11 @@ that line counts as "the removed lines": click anywhere else in it to mean the l
 instead.) When the removed lines came from different commits, or when two different lines sit
 side by side, Revs asks which one. Right after a step, Revs knows exactly which line the new
 diff is about, and the opposite step (Next after Previous) goes straight back.
+
+For the whole file, Previous Revision and Next Revision retrace each other: Next opens the diffs
+Previous went through, in reverse. A merge that combined two branches' changes to the file is
+one step, shown against its first parent; where only the merged branch changed the file, its
+commits are the steps.
 
 Each step opens a new diff tab next to the current one; Zed can't replace a diff tab from
 outside. Cmd-W closes it and returns to the previous tab. In a project that is a single file

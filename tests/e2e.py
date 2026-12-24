@@ -82,6 +82,8 @@ def env():
     environment = dict(os.environ)
     environment["HOME"] = HOME
     environment["REVS_ZED_CLI"] = FAKE_CLI
+    # The extension starts the server with this; without it the memory numbers are ~3 MB higher.
+    environment.setdefault("MallocSpaceEfficient", "1")
     return environment
 
 
@@ -854,6 +856,49 @@ def main():
     files.request("shutdown", None)
     files.notify("exit", None)
     files.process.wait(timeout=5)
+
+    print("whole file: Next retraces Previous through a merge of branches that both changed the file")
+    merged = os.path.join(WORK, "merged")
+    subprocess.run([os.path.join(HERE, "make_merge_repo.sh"), merged], check=True, capture_output=True)
+    both = Client()
+    both.request("initialize", {"processId": os.getpid(), "rootUri": uri(merged), "capabilities": {}})
+    both.notify("initialized", {})
+    merged_file = os.path.join(merged, "f.txt")
+    open_doc(both, merged_file)
+    cursor(both, uri(merged_file), 0)
+
+    def walk(command, subjects, label):
+        """Runs `command` once per subject: each diff's right side is that commit, and its
+        left side is the text the diff before it came from or went to."""
+        sides = []
+        for step, subject in enumerate(subjects, 1):
+            call, messages = run(both, command)
+            shown = sidecar(diff_of(call)[1]) if call else None
+            check(shown is not None and shown["right"]["summary"] == subject,
+                  f"{label} {step}: {subject} ({shown and shown['right']['summary']} {messages})")
+            if not call:
+                break
+            sides.append((text_of(diff_of(call)[0]), text_of(diff_of(call)[1])))
+            land(both, call)
+        return sides
+
+    back = walk(PREVIOUS_FILE, ["Shout four", "Merge feature", "Shout one", "Add f"], "previous")
+    check(all(older[1] == newer[0] for newer, older in zip(back, back[1:])), "going back, each diff ends where the one before it starts")
+    forth = walk(NEXT_FILE, ["Shout one", "Merge feature", "Shout four"], "next")
+    check(forth == back[-2::-1], "Next opens the same diffs as Previous, in reverse")
+    _, messages = run(both, NEXT_FILE)
+    check(messages and "No later changes" in messages[-1], f"and ends at the newest: {messages}")
+    # The merged branch's own commit isn't one of those steps: the line's history reaches it.
+    cursor(both, uri(merged_file), 7)
+    call, messages = run(both, PREVIOUS)
+    shown = sidecar(diff_of(call)[1]) if call else None
+    check(shown is not None and shown["right"]["summary"] == "Shout eight", f"the line's own commit, on the merged branch: {shown and shown['right']['summary']} {messages}")
+    if call:
+        land(both, call)
+        walk(NEXT_FILE, ["Merge feature", "Shout four"], "next from the merged branch's commit")
+    both.request("shutdown", None)
+    both.notify("exit", None)
+    both.process.wait(timeout=5)
 
     print("shutdown")
     rss = subprocess.run(["ps", "-o", "rss=", "-p", str(client.process.pid)], capture_output=True, text=True).stdout.strip()

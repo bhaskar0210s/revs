@@ -3,3 +3,4 @@ target/
 server/target/
 .e2e/
 __pycache__/
+.DS_Store

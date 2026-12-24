@@ -11,6 +11,7 @@ use crate::diff::{self, NewToOld, OldToNew};
 use crate::format;
 use crate::git::{self, Blobs, Repo};
 use crate::view::{EMPTY, Side, WORKING};
+use std::collections::HashMap;
 use std::io;
 use std::rc::Rc;
 
@@ -780,35 +781,59 @@ pub fn previous_file(
     file_change(blobs, &sha, &left.path)
 }
 
-/// The commits that changed the file (`file` at HEAD), newest first, each with the file's
-/// path there: back through renames until the segment that holds `stop`.
-fn file_history(blobs: &Blobs, head: &str, file: &str, stop: &str) -> io::Result<Vec<(String, String)>> {
+/// The commits PREVIOUS steps through, newest first, each with the file's path there.
+struct Steps {
+    list: Vec<(String, String)>,
+    /// Where the commit the walk was for is in the list, if it is one of them.
+    stop: Option<usize>,
+}
+
+/// The changes PREVIOUS steps through from HEAD (`file` there) back to `stop`. Each one is
+/// the newest change behind the first parent of the one before it, as `previous_file`
+/// finds it, and a rename continues the walk under the old name. Only what lies between
+/// HEAD and `stop` is read.
+fn file_steps(blobs: &Blobs, head: &str, file: &str, stop: &str) -> io::Result<Steps> {
     let repo = blobs.repo();
-    let mut history: Vec<(String, String)> = Vec::new();
+    let mut steps: Vec<(String, String)> = Vec::new();
     let (mut rev, mut path) = (head.to_string(), file.to_string());
-    // Each rename starts an older segment; a few dozen is plenty.
+    // Each rename starts an older stretch; a few dozen is plenty.
     for _ in 0..64 {
-        let shas = repo.commits_touching(&rev, &path)?;
-        let reached = shas.iter().any(|sha| sha == stop);
-        history.extend(shas.iter().map(|sha| (sha.clone(), path.clone())));
-        let Some(oldest) = shas.last().filter(|_| !reached) else {
+        let changes = repo.changes_since(&rev, stop, &path)?;
+        let parents: HashMap<&str, &Vec<String>> = changes.iter().map(|(sha, parents)| (sha.as_str(), parents)).collect();
+        let mut at = changes.first().map(|(sha, _)| sha.as_str());
+        while let Some(sha) = at {
+            steps.push((sha.to_string(), path.clone()));
+            if sha == stop {
+                let stop = Some(steps.len() - 1);
+                return Ok(Steps { list: steps, stop });
+            }
+            // Behind its first parent; one that isn't listed lies beyond `stop`.
+            at = parents[sha].first().map(String::as_str).filter(|parent| parents.contains_key(parent));
+        }
+        // The stretch ended without `stop`: where the file got its name (a rename continues
+        // under the old one), or beyond `stop`, which then isn't one of the steps.
+        let Some((oldest, _)) = steps.last().filter(|_| !changes.is_empty()) else {
             break;
         };
-        // Where the oldest one got the file from: a rename continues the walk there.
         let Some(parent) = repo.parents(oldest)?.into_iter().next() else {
             break;
         };
+        if blobs.exists(&parent, &path) {
+            break;
+        }
         let Some(old) = repo.renamed_from(&parent, oldest, &path) else {
             break;
         };
         (rev, path) = (parent, old);
     }
-    Ok(history)
+    Ok(Steps { list: steps, stop: None })
 }
 
 /// NEXT for the whole file `file` (its current path), from a diff whose right side is
-/// `right`: the oldest change after that commit, on the way to HEAD, then the uncommitted
-/// changes.
+/// `right`: the change PREVIOUS came from to get there, so the two retrace each other,
+/// then the uncommitted changes. From a commit PREVIOUS doesn't stop at (one from a branch
+/// that was merged in after both sides changed the file): the oldest of its steps that
+/// came after that commit.
 pub fn next_file(blobs: &Blobs, file: &str, right: &Side, working: Option<&[u8]>) -> io::Result<Outcome> {
     let repo = blobs.repo();
     match right.rev.as_str() {
@@ -826,13 +851,15 @@ pub fn next_file(blobs: &Blobs, file: &str, right: &Side, working: Option<&[u8]>
             "This revision isn't in the current branch's history".into(),
         ));
     }
-    // The file's changes that came after this commit: the history from HEAD, newest first,
-    // limited to the commits that descend from it.
-    let later = repo.descendants(&right.rev, &head)?;
-    let next = file_history(blobs, &head, file, &right.rev)?
-        .into_iter()
-        .filter(|(sha, _)| later.contains(sha))
-        .last();
+    let mut steps = file_steps(blobs, &head, file, &right.rev)?;
+    let next = match steps.stop {
+        // The step before this one (none when this is the newest).
+        Some(index) => index.checked_sub(1).map(|newer| steps.list.swap_remove(newer)),
+        None => {
+            let later = repo.descendants(&right.rev, &head)?;
+            steps.list.into_iter().rev().find(|(sha, _)| later.contains(sha))
+        }
+    };
     if let Some((sha, path)) = next {
         return file_change(blobs, &sha, &path);
     }

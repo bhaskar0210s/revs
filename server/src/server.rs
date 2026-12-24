@@ -722,7 +722,7 @@ impl Job {
     /// parser.rs line 214 · GitHub"
     fn card(&self, left: &Side, right: &Side, note: Option<&str>) -> String {
         let mut out = match (right.rev.as_str(), self.compare) {
-            // "**Changes against staging** · since b4e9c5c, where this branch started from it"
+            // "**Changes against staging** · since 8a7b6c5, where this branch started from it"
             (view::WORKING, Some(branch)) => {
                 let mut out = format!("**Changes against {branch}**");
                 if left.is_commit() {
