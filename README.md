@@ -7,7 +7,7 @@ walking one line's history backwards and forwards. The whole file's history work
 and one command compares the file with where your branch started from `staging`. Optional git
 blame for the cursor line.
 
-A 0.78 MB native language server that uses about 1.6 MB of memory. Free and open source.
+A 0.79 MB native language server that uses about 1.6 MB of memory. Free and open source.
 
 | Command | What it does |
 | --- | --- |
@@ -164,7 +164,7 @@ they work on this Mac, for up to a day.
 Git runs in short-lived processes, using the real git binary rather than the `/usr/bin/git`
 shim. On a 13,000-line file with a few hundred commits of history, a step usually takes 0.05–0.3 s before
 Zed starts drawing the diff (up to about 0.5 s when `git blame` has to go far back). The server
-is a 0.78 MB binary, and its memory footprint (Activity Monitor's "Memory") stays around 1.6 MB,
+is a 0.79 MB binary, and its memory footprint (Activity Monitor's "Memory") stays around 1.6 MB,
 measured with `footprint` during a soak test of thousands of cursor moves, edits and steps.
 
 ## Build from source
