@@ -29,16 +29,16 @@ use std::time::{Duration, Instant, SystemTime};
 
 // Zed lists a server's commands sorted by name. Zero-width spaces after "Revs:" (none
 // for the first, one more for each after it) keep the names as they read and put them in
-// this order: Previous at Line, Previous, Compare, Toggle Line Blame, Next at Line, Next,
-// Open Working File, Open Commit.
-pub const PREVIOUS: &str = "Revs: Previous Revision at Line";
+// this order: Compare, Previous, Previous at Line, Next at Line, Next, Open Working File,
+// Open Commit, Toggle Line Blame.
+pub const COMPARE: &str = "Revs: Compare against staging";
 pub const PREVIOUS_FILE: &str = "Revs:\u{200B} Previous Revision";
-pub const COMPARE: &str = "Revs:\u{200B}\u{200B} Compare against staging";
-pub const TOGGLE_BLAME: &str = "Revs:\u{200B}\u{200B}\u{200B} Toggle Line Blame";
-pub const NEXT: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B} Next Revision at Line";
-pub const NEXT_FILE: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B}\u{200B} Next Revision";
-pub const OPEN_FILE: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}\u{200B} Open Working File";
-const OPEN_COMMIT_PREFIX: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}\u{200B} Open Commit on ";
+pub const PREVIOUS: &str = "Revs:\u{200B}\u{200B} Previous Revision at Line";
+pub const NEXT: &str = "Revs:\u{200B}\u{200B}\u{200B} Next Revision at Line";
+pub const NEXT_FILE: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B} Next Revision";
+pub const OPEN_FILE: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B}\u{200B} Open Working File";
+const OPEN_COMMIT_PREFIX: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}\u{200B} Open Commit on ";
+pub const TOGGLE_BLAME: &str = "Revs:\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}\u{200B} Toggle Line Blame";
 
 /// Files above this many lines get a single-line blame first so the annotation shows up
 /// before the full blame finishes.
@@ -1519,14 +1519,14 @@ impl Server {
             "codeActionProvider": { "codeActionKinds": [] },
             "executeCommandProvider": {
                 "commands": [
-                    PREVIOUS,
-                    PREVIOUS_FILE,
                     COMPARE,
-                    TOGGLE_BLAME,
+                    PREVIOUS_FILE,
+                    PREVIOUS,
                     NEXT,
                     NEXT_FILE,
                     OPEN_FILE,
                     self.open_commit.as_str(),
+                    TOGGLE_BLAME,
                 ],
             },
         });
@@ -2853,14 +2853,14 @@ mod tests {
     fn commands_sort_in_menu_order() {
         let open_commit = format!("{OPEN_COMMIT_PREFIX}GitHub");
         let order = [
-            PREVIOUS,
-            PREVIOUS_FILE,
             COMPARE,
-            TOGGLE_BLAME,
+            PREVIOUS_FILE,
+            PREVIOUS,
             NEXT,
             NEXT_FILE,
             OPEN_FILE,
             open_commit.as_str(),
+            TOGGLE_BLAME,
         ];
         let mut sorted = order;
         sorted.sort();
@@ -2870,14 +2870,14 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "Revs: Previous Revision at Line",
-                "Revs: Previous Revision",
                 "Revs: Compare against staging",
-                "Revs: Toggle Line Blame",
+                "Revs: Previous Revision",
+                "Revs: Previous Revision at Line",
                 "Revs: Next Revision at Line",
                 "Revs: Next Revision",
                 "Revs: Open Working File",
                 "Revs: Open Commit on GitHub",
+                "Revs: Toggle Line Blame",
             ]
         );
         assert!(COMPARE.ends_with(history::COMPARE_BRANCH));

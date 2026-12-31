@@ -34,14 +34,14 @@ CLI_LOG = os.path.join(WORK, "zed-cli.log")
 FAKE_CLI = os.path.join(WORK, "fake-zed-cli")
 
 # Zero-width spaces after "Revs:" make Zed's sorted list show them in this order.
-PREVIOUS = "Revs: Previous Revision at Line"
+COMPARE = "Revs: Compare against staging"
 PREVIOUS_FILE = "Revs:\u200b Previous Revision"
-COMPARE = "Revs:\u200b\u200b Compare against staging"
-TOGGLE = "Revs:\u200b\u200b\u200b Toggle Line Blame"
-NEXT = "Revs:\u200b\u200b\u200b\u200b Next Revision at Line"
-NEXT_FILE = "Revs:\u200b\u200b\u200b\u200b\u200b Next Revision"
-OPEN_FILE = "Revs:\u200b\u200b\u200b\u200b\u200b\u200b Open Working File"
-OPEN_COMMIT = "Revs:\u200b\u200b\u200b\u200b\u200b\u200b\u200b Open Commit on GitHub"
+PREVIOUS = "Revs:\u200b\u200b Previous Revision at Line"
+NEXT = "Revs:\u200b\u200b\u200b Next Revision at Line"
+NEXT_FILE = "Revs:\u200b\u200b\u200b\u200b Next Revision"
+OPEN_FILE = "Revs:\u200b\u200b\u200b\u200b\u200b Open Working File"
+OPEN_COMMIT = "Revs:\u200b\u200b\u200b\u200b\u200b\u200b Open Commit on GitHub"
+TOGGLE = "Revs:\u200b\u200b\u200b\u200b\u200b\u200b\u200b Toggle Line Blame"
 
 failures = []
 
@@ -308,7 +308,7 @@ def main():
     result = client.request("initialize", {"processId": os.getpid(), "rootUri": uri(REPO), "capabilities": {}})
     caps = result["capabilities"]
     commands = caps["executeCommandProvider"]["commands"]
-    check(commands == [PREVIOUS, PREVIOUS_FILE, COMPARE, TOGGLE, NEXT, NEXT_FILE, OPEN_FILE, OPEN_COMMIT],
+    check(commands == [COMPARE, PREVIOUS_FILE, PREVIOUS, NEXT, NEXT_FILE, OPEN_FILE, OPEN_COMMIT, TOGGLE],
           f"readable command names: {commands}")
     check(sorted(commands) == commands, "Zed's sorted list shows them in menu order")
     check("codeLensProvider" not in caps, "no code lenses")

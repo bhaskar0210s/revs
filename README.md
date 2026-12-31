@@ -11,14 +11,14 @@ A 0.79 MB native language server that uses about 1.6 MB of memory. Free and open
 
 | Command | What it does |
 | --- | --- |
-| **Revs: Previous Revision at Line** | The commit that last changed the line, against its parent. If the open diff already shows that line's change, it goes one change further back. On a removed line (left side), it opens the commit that wrote it. With several lines selected, the newest change among them. |
-| **Revs: Previous Revision** | The whole file: your uncommitted changes first, then the commit that last changed the file, against its parent. From a diff, the change before the one it shows, following renames. It opens at the first change. |
 | **Revs: Compare against staging** | The file against where your branch started from the local `staging` branch (their merge base), as a pull request shows it, with your uncommitted changes. It opens at the first change. |
-| **Revs: Toggle Line Blame** | Shows or hides blame for the cursor line (`You, last month • Fix typo (#12)`). It is off by default, and the choice is remembered. |
+| **Revs: Previous Revision** | The whole file: your uncommitted changes first, then the commit that last changed the file, against its parent. From a diff, the change before the one it shows, following renames. It opens at the first change. |
+| **Revs: Previous Revision at Line** | The commit that last changed the line, against its parent. If the open diff already shows that line's change, it goes one change further back. On a removed line (left side), it opens the commit that wrote it. With several lines selected, the newest change among them. |
 | **Revs: Next Revision at Line** | The next commit that changed or removed the line. At the end it shows your uncommitted changes. |
 | **Revs: Next Revision** | The whole file: the next change on the way to your current commit, the one Previous Revision came from. At the end it shows your uncommitted changes. |
 | **Revs: Open Working File** | From a diff, opens the working file (editable) at the same line, followed through later commits. |
 | **Revs: Open Commit on GitHub** | Opens the commit on GitHub (or GitLab or Bitbucket, named after your remote). |
+| **Revs: Toggle Line Blame** | Shows or hides blame for the cursor line (`You, last month • Fix typo (#12)`). It is off by default, and the choice is remembered. |
 
 Each step opens a new diff tab named after the two commits, e.g. `1f3c2e9 ↔ 8a7b6c5 parser.rs`.
 A card in the corner names the commit shown, its author and date, and the file and line the
@@ -57,10 +57,9 @@ If you list `language_servers` for a language yourself without `"..."` (all the 
 ## Using it
 
 Click a line, press Cmd-Shift-P, type `revs` and press Enter. The commands are listed in the
-order above, so Enter again runs Previous Revision at Line. A letter or two then Enter runs the
-others: `p` Previous Revision, `n` Next Revision, `pl` and `nl` the line versions, `c` Compare
-against staging. Zed puts the last palette command first, so afterwards Cmd-Shift-P then Enter
-brings the list back.
+order above, so Enter again runs Compare against staging. A letter or two then Enter runs the
+others: `p` Previous Revision, `n` Next Revision, `pl` and `nl` the line versions. Zed puts the
+last palette command first, so afterwards Cmd-Shift-P then Enter brings the list back.
 
 Zed extensions can't add rows to the command palette. Zed does list language-server commands
 in its *LSP command selector*, so Revs's commands live there, and the alias opens it when you
